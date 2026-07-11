@@ -1,0 +1,1119 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RAG Architecture Playground</title>
+    <link rel="stylesheet" href="style.css">
+    <!-- FontAwesome Icons (loaded via CDN) -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+</head>
+
+<body>
+
+    <div class="app-container">
+
+        <!-- SIDEBAR -->
+        <aside class="sidebar">
+            <div class="brand">
+                <span class="brand-icon"><i class="fa-solid fa-layer-group"></i></span>
+                <h1>RAG Playground</h1>
+            </div>
+
+            <!-- Ingestion Settings -->
+            <div>
+                <h3 class="section-title"><i class="fa-solid fa-sliders"></i> Ingestion Settings</h3>
+                <div class="config-group">
+                    <div class="input-container">
+                        <label for="chunk-size">Chunk Size: <span id="chunk-size-val">500</span></label>
+                        <input type="range" id="chunk-size" min="100" max="1500" step="50" value="500">
+                    </div>
+                    <div class="input-container">
+                        <label for="chunk-overlap">Chunk Overlap: <span id="chunk-overlap-val">50</span></label>
+                        <input type="range" id="chunk-overlap" min="0" max="400" step="10" value="50">
+                    </div>
+                    <div class="input-container">
+                        <label for="index-type">FAISS Index Type</label>
+                        <select id="index-type" class="select-input">
+                            <option value="FlatL2">IndexFlatL2 (Exact)</option>
+                            <option value="IVFFlat">IndexIVFFlat (Cluster)</option>
+                            <option value="HNSW">IndexHNSW (Graph)</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Ingest Data Source -->
+            <div>
+                <h3 class="section-title"><i class="fa-solid fa-file-import"></i> 2. Ingest Data</h3>
+                <div class="config-group">
+                    <div class="file-upload-container">
+                        <i class="fa-solid fa-cloud-arrow-up file-upload-icon"></i>
+                        <p style="font-size: 0.8rem; font-weight: 500; margin-bottom: 0.25rem;">Drag & drop document</p>
+                        <p style="font-size: 0.7rem; color: var(--text-muted);">PDF, TXT, MD (Max 10MB)</p>
+                        <input type="file" id="file-uploader" accept=".pdf,.txt,.md">
+                    </div>
+                    <p style="text-align: center; font-size: 0.75rem; color: var(--text-muted); margin: -0.5rem 0;">OR
+                    </p>
+                    <button class="btn btn-secondary" id="open-text-modal-btn">
+                        <i class="fa-solid fa-align-left"></i> Paste Raw Text
+                    </button>
+                </div>
+            </div>
+
+            <!-- LLM Settings -->
+            <div>
+                <h3 class="section-title"><i class="fa-solid fa-brain"></i> 3. Response Generation</h3>
+                <div class="config-group">
+                    <div class="input-container">
+                        <label for="llm-provider">LLM Engine</label>
+                        <select id="llm-provider" class="select-input">
+                            <option value="mock">Mock LLM (Local Synthesis)</option>
+                            <option value="gemini">Gemini API (Grounded Inference)</option>
+                        </select>
+                    </div>
+                    <div class="input-container" id="api-key-container" style="display: none;">
+                        <label for="gemini-key">Gemini API Key</label>
+                        <input type="password" id="gemini-key" class="text-input"
+                            placeholder="Paste your API key here...">
+                        <span style="font-size: 0.7rem; color: var(--text-muted); margin-top: 0.25rem;">Key is stored
+                            locally in your browser.</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Clear Cache -->
+            <button class="btn btn-danger" id="clear-db-btn" style="margin-top: 1rem;">
+                <i class="fa-solid fa-trash-can"></i> Clear Vector Database
+            </button>
+
+            <!-- Status -->
+            <div class="system-status">
+                <div class="status-indicator">
+                    <div class="status-dot" id="system-status-dot"></div>
+                    <span id="system-status-text">Backend Status: Connecting...</span>
+                </div>
+                <div>Model Status: <span id="model-status-text" style="color: var(--text-secondary);">Loading...</span>
+                </div>
+                <div>Total Indexed Chunks: <span id="chunk-count-text" style="color: var(--secondary-light);">0</span>
+                </div>
+            </div>
+        </aside>
+
+        <!-- MAIN DISPLAY -->
+        <main class="main-display">
+            <!-- HEADER TABS -->
+            <header class="top-nav">
+                <nav class="tabs">
+                    <button class="tab-btn active" data-tab="chat">
+                        <i class="fa-solid fa-comments"></i> Chat Playground
+                    </button>
+                    <button class="tab-btn" data-tab="retriever" id="tab-btn-retriever">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i> Retriever Tester
+                    </button>
+                    <button class="tab-btn" data-tab="explorer" id="tab-btn-explorer">
+                        <i class="fa-solid fa-database"></i> Vector DB Explorer
+                    </button>
+                    <button class="tab-btn" data-tab="visualizer">
+                        <i class="fa-solid fa-chart-network"></i> RAG Pipeline Steps
+                    </button>
+                </nav>
+                <div
+                    style="font-family: var(--font-display); font-weight: 600; font-size: 0.9rem; color: var(--text-muted);">
+                    RAG ARCHITECTURE VERIFIER
+                </div>
+            </header>
+
+            <!-- TAB CONTENT: CHAT PLAYGROUND -->
+            <div class="tab-content active" id="tab-chat">
+                <div class="chat-container">
+                    <div class="chat-feed" id="chat-feed">
+                        <!-- Default greeting -->
+                        <div class="chat-message system">
+                            <div class="message-bubble">
+                                <h3
+                                    style="margin-bottom: 0.5rem; font-family: var(--font-display); color: var(--secondary-light);">
+                                    Welcome to the RAG Architecture Playground!
+                                </h3>
+                                <p>This interactive pipeline allows you to experiment with each step of a
+                                    Retrieval-Augmented Generation system. Here is how to start:</p>
+                                <ul style="margin: 0.5rem 0 0.5rem 1.5rem;">
+                                    <li>Upload a document (`.pdf`, `.txt`, `.md`) or paste text in the sidebar.</li>
+                                    <li>Type a question related to your document in the input bar below.</li>
+                                    <li>Switch between the **Vector DB Explorer** and **RAG Pipeline Steps** tabs at any
+                                        time to inspect stored embeddings, similarity metrics, and backend logs.</li>
+                                </ul>
+                                <p style="font-size: 0.85rem; color: var(--text-secondary);">
+                                    <em>Note: To test real LLM reasoning, configure Gemini API mode in the sidebar.
+                                        Otherwise, the playground synthesizes answers in a structured format
+                                        locally.</em>
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Chat Input -->
+                    <div class="chat-input-container">
+                        <textarea class="chat-input" id="chat-input"
+                            placeholder="Ask a question about your ingested documents... (Press Enter to send)"></textarea>
+                        <button class="btn" id="send-chat-btn"
+                            style="height: 48px; border-radius: 12px; width: 56px; padding: 0;">
+                            <i class="fa-solid fa-paper-plane"></i>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- TAB CONTENT: VECTOR EXPLORER -->
+            <div class="tab-content" id="tab-explorer">
+                <div class="explorer-container">
+                    <div class="explorer-header">
+                        <div>
+                            <h2 class="explorer-title">Vector Database Store</h2>
+                            <p style="font-size: 0.85rem; color: var(--text-secondary);">Showing chunks registered in
+                                the current FAISS vector space.</p>
+                        </div>
+                        <button class="btn btn-secondary" id="refresh-explorer-btn">
+                            <i class="fa-solid fa-arrows-rotate"></i> Refresh Chunks
+                        </button>
+                    </div>
+
+                    <div class="explorer-table-wrapper">
+                        <table class="explorer-table">
+                            <thead>
+                                <tr>
+                                    <th style="width: 80px;">Vector ID</th>
+                                    <th style="width: 200px;">Document Source</th>
+                                    <th style="width: 100px;">Chunk Index</th>
+                                    <th>Chunk Text Block</th>
+                                    <th style="width: 200px;">Embedding Preview (First 8 Dims)</th>
+                                </tr>
+                            </thead>
+                            <tbody id="explorer-table-body">
+                                <tr>
+                                    <td colspan="5"
+                                        style="text-align: center; color: var(--text-muted); padding: 3rem;">
+                                        Vector index is currently empty. Ingest text or files to populate the database.
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- TAB CONTENT: PIPELINE VISUALIZER -->
+            <div class="tab-content" id="tab-visualizer">
+                <div class="visualizer-container">
+
+                    <!-- Left: Step Sequence -->
+                    <div class="visualizer-card">
+                        <h3 class="section-title"><i class="fa-solid fa-diagram-project"></i> Pipeline Step Activity Map
+                        </h3>
+                        <div class="pipeline-steps">
+
+                            <div class="step-card" id="step-ingestion">
+                                <div class="step-number">1</div>
+                                <div class="step-info">
+                                    <div class="step-title">Data Ingestion</div>
+                                    <div class="step-desc">Parsing source document structure & extracting plain text.
+                                    </div>
+                                </div>
+                                <div class="step-status">Idle</div>
+                            </div>
+
+                            <div class="step-card" id="step-chunking">
+                                <div class="step-number">2</div>
+                                <div class="step-info">
+                                    <div class="step-title">Recursive Chunking</div>
+                                    <div class="step-desc">Splitting text by character limits, paragraph, and sentence
+                                        boundaries.</div>
+                                </div>
+                                <div class="step-status">Idle</div>
+                            </div>
+
+                            <div class="step-card" id="step-embedding">
+                                <div class="step-number">3</div>
+                                <div class="step-info">
+                                    <div class="step-title">Embedding Generation</div>
+                                    <div class="step-desc">Passing chunks to 'all-MiniLM-L6-v2' (384-dimension) semantic
+                                        encoder.</div>
+                                </div>
+                                <div class="step-status">Idle</div>
+                            </div>
+
+                            <div class="step-card" id="step-storage">
+                                <div class="step-number">4</div>
+                                <div class="step-info">
+                                    <div class="step-title">Vector Database Storage (FAISS)</div>
+                                    <div class="step-desc">Inserting high-dimensional vector embeddings into the index
+                                        map.</div>
+                                </div>
+                                <div class="step-status">Idle</div>
+                            </div>
+
+                            <div class="step-card" id="step-retrieval">
+                                <div class="step-number">5</div>
+                                <div class="step-info">
+                                    <div class="step-title">Vector Similarity Search</div>
+                                    <div class="step-desc">Computing query distance in vector space & gathering top
+                                        match vectors.</div>
+                                </div>
+                                <div class="step-status">Idle</div>
+                            </div>
+
+                            <div class="step-card" id="step-generation">
+                                <div class="step-number">6</div>
+                                <div class="step-info">
+                                    <div class="step-title">LLM Response Generation</div>
+                                    <div class="step-desc">Assembling retrieved context prompt & generating grounded
+                                        answers.</div>
+                                </div>
+                                <div class="step-status">Idle</div>
+                            </div>
+
+                        </div>
+                    </div>
+
+                    <!-- Right: Backend Logs Window -->
+                    <div class="visualizer-card">
+                        <div class="flex-between">
+                            <h3 class="section-title"><i class="fa-solid fa-terminal"></i> Backend Process Terminal</h3>
+                            <button class="btn btn-secondary" id="clear-logs-btn"
+                                style="padding: 0.25rem 0.5rem; font-size: 0.75rem;">
+                                Clear Window
+                            </button>
+                        </div>
+                        <div class="terminal-window" id="terminal-window">
+                            <!-- Populated dynamically -->
+                            <div class="log-entry">
+                                <span class="log-time">[--:--:--]</span>
+                                <span class="log-level INFO">[INFO]</span>
+                                <span class="log-text">RAG terminal active. Monitoring server pipeline
+                                    operations...</span>
+                            </div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- TAB CONTENT: RETRIEVER TESTER -->
+            <div class="tab-content" id="tab-retriever">
+                <div class="explorer-container">
+                    <div class="explorer-header">
+                        <div>
+                            <h2 class="explorer-title">Semantic Retriever Tester</h2>
+                            <p style="font-size: 0.85rem; color: var(--text-secondary);">Isolate and test query embedding conversion and FAISS similarity search in real-time.</p>
+                        </div>
+                    </div>
+
+                    <div class="config-group" style="flex-direction: row; gap: 1rem; align-items: flex-end; width: 100%; margin-bottom: 1.5rem;">
+                        <div class="input-container" style="flex-grow: 1;">
+                            <label for="retriever-query">Enter Search Query</label>
+                            <input type="text" id="retriever-query" class="text-input" placeholder="Type a concept, keyword, or question to search (e.g. tectonic plates)...">
+                        </div>
+                        <div class="input-container" style="width: 120px;">
+                            <label for="retriever-top-k">Top-K</label>
+                            <select id="retriever-top-k" class="select-input">
+                                <option value="1">1</option>
+                                <option value="2">2</option>
+                                <option value="3" selected>3</option>
+                                <option value="5">5</option>
+                            </select>
+                        </div>
+                        <button class="btn" id="run-retriever-btn" style="height: 42px;">
+                            <i class="fa-solid fa-magnifying-glass"></i> Retrieve Chunks
+                        </button>
+                    </div>
+
+                    <!-- Visual Analytics Grid -->
+                    <div class="grid-2-col" id="retriever-analytics" style="display: none; margin-bottom: 1.5rem;">
+                        <!-- Query Vector Fingerprint -->
+                        <div class="visualizer-card" style="padding: 1.25rem; display: flex; flex-direction: column; gap: 0.5rem;">
+                            <h3 class="section-title" style="margin-bottom: 0.25rem;"><i class="fa-solid fa-fingerprint"></i> Query Vector Fingerprint</h3>
+                            <div style="font-size: 0.8rem; color: var(--text-secondary);">
+                                <strong>Dimension:</strong> <span id="req-emb-dim" style="color: var(--secondary-light);">384</span> floats
+                            </div>
+                            <div class="vector-grid" id="query-vector-grid">
+                                <!-- Tiny blocks populated dynamically -->
+                            </div>
+                            <div style="font-size: 0.7rem; color: var(--text-muted); font-family: var(--font-mono); margin-top: 0.25rem; word-break: break-all; max-height: 80px; overflow-y: auto;" id="query-vector-raw">
+                                <!-- Preview numbers -->
+                            </div>
+                        </div>
+
+                        <!-- Retrieval Performance Stats -->
+                        <div class="visualizer-card" style="padding: 1.25rem; display: flex; flex-direction: column; gap: 0.5rem;">
+                            <h3 class="section-title" style="margin-bottom: 0.25rem;"><i class="fa-solid fa-chart-bar"></i> Retrieval Performance</h3>
+                            <div class="stat-list">
+                                <div class="stat-item">
+                                    <span>Index Search Type:</span>
+                                    <span id="retriever-index-type" style="font-weight: 600; color: var(--primary-light);">FlatL2</span>
+                                </div>
+                                <div class="stat-item">
+                                    <span>Search Space Size:</span>
+                                    <span id="retriever-search-pool" style="font-weight: 600; color: var(--success);">0 chunks</span>
+                                </div>
+                                <div class="stat-item">
+                                    <span>Retrieved:</span>
+                                    <span id="retriever-returned-count" style="font-weight: 600; color: var(--secondary-light);">0 chunks</span>
+                                </div>
+                                <div class="stat-item" style="border-bottom: none;">
+                                    <span>Search Metric:</span>
+                                    <span style="font-weight: 600; color: var(--warning);">Euclidean Distance Similarity</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Retrieved Chunks Container -->
+                    <div class="retrieved-cards-container" id="retrieved-cards-container">
+                        <div style="text-align: center; color: var(--text-muted); padding: 4rem; background: var(--glass-bg); border: 1px solid var(--glass-border); border-radius: 12px;">
+                            Enter a search query above and press "Retrieve Chunks" to visualize FAISS similarity matching.
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+        </main>
+
+    </div>
+
+    <!-- MODAL: PASTE RAW TEXT -->
+    <div class="modal-overlay" id="text-modal">
+        <div class="modal-card">
+            <div class="modal-header">
+                <h3 class="modal-title">Paste Raw Document Text</h3>
+                <button class="modal-close" id="close-text-modal-btn">&times;</button>
+            </div>
+
+            <div class="input-container">
+                <label for="modal-doc-title">Document Title</label>
+                <input type="text" id="modal-doc-title" class="text-input"
+                    placeholder="e.g. employee_handbook_insurance.txt">
+            </div>
+
+            <div class="input-container">
+                <label for="modal-doc-text">Document Content</label>
+                <textarea id="modal-doc-text" class="textarea-input"
+                    placeholder="Paste your text content here..."></textarea>
+            </div>
+
+            <div class="modal-footer">
+                <button class="btn btn-secondary" id="cancel-text-modal-btn">Cancel</button>
+                <button class="btn" id="submit-text-modal-btn"><i class="fa-solid fa-bolt"></i> Ingest & Index</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- JAVASCRIPT FRONTEND CONTROLLER -->
+    <script>
+        // DOM Elements
+        const chunkSizeSlider = document.getElementById('chunk-size');
+        const chunkSizeVal = document.getElementById('chunk-size-val');
+        const chunkOverlapSlider = document.getElementById('chunk-overlap');
+        const chunkOverlapVal = document.getElementById('chunk-overlap-val');
+        const indexTypeSelect = document.getElementById('index-type');
+        const fileUploader = document.getElementById('file-uploader');
+        const openTextModalBtn = document.getElementById('open-text-modal-btn');
+        const closeTextModalBtn = document.getElementById('close-text-modal-btn');
+        const cancelTextModalBtn = document.getElementById('cancel-text-modal-btn');
+        const submitTextModalBtn = document.getElementById('submit-text-modal-btn');
+        const textModal = document.getElementById('text-modal');
+        const modalDocTitle = document.getElementById('modal-doc-title');
+        const modalDocText = document.getElementById('modal-doc-text');
+        const llmProviderSelect = document.getElementById('llm-provider');
+        const apiKeyContainer = document.getElementById('api-key-container');
+        const geminiKeyInput = document.getElementById('gemini-key');
+        const clearDbBtn = document.getElementById('clear-db-btn');
+        const chatFeed = document.getElementById('chat-feed');
+        const chatInput = document.getElementById('chat-input');
+        const sendChatBtn = document.getElementById('send-chat-btn');
+        const explorerTableBody = document.getElementById('explorer-table-body');
+        const refreshExplorerBtn = document.getElementById('refresh-explorer-btn');
+        const terminalWindow = document.getElementById('terminal-window');
+        const clearLogsBtn = document.getElementById('clear-logs-btn');
+
+        // Retriever Tester elements
+        const retrieverQueryInput = document.getElementById('retriever-query');
+        const retrieverTopKSelect = document.getElementById('retriever-top-k');
+        const runRetrieverBtn = document.getElementById('run-retriever-btn');
+        const retrieverAnalytics = document.getElementById('retriever-analytics');
+        const queryVectorGrid = document.getElementById('query-vector-grid');
+        const queryVectorRaw = document.getElementById('query-vector-raw');
+        const reqEmbDim = document.getElementById('req-emb-dim');
+        const retrieverIndexType = document.getElementById('retriever-index-type');
+        const retrieverSearchPool = document.getElementById('retriever-search-pool');
+        const retrieverReturnedCount = document.getElementById('retriever-returned-count');
+        const retrievedCardsContainer = document.getElementById('retrieved-cards-container');
+
+        // Status fields
+        const systemStatusDot = document.getElementById('system-status-dot');
+        const systemStatusText = document.getElementById('system-status-text');
+        const modelStatusText = document.getElementById('model-status-text');
+        const chunkCountText = document.getElementById('chunk-count-text');
+
+        // Pipeline indicators
+        const pipelineSteps = {
+            ingestion: document.getElementById('step-ingestion'),
+            chunking: document.getElementById('step-chunking'),
+            embedding: document.getElementById('step-embedding'),
+            storage: document.getElementById('step-storage'),
+            retrieval: document.getElementById('step-retrieval'),
+            generation: document.getElementById('step-generation')
+        };
+
+        // API Endpoint Configuration
+        const API_BASE = '/api';
+
+        // State variables
+        let backendConnected = false;
+
+        // Initialize Settings
+        document.addEventListener('DOMContentLoaded', () => {
+            // Restore API key from local storage if available
+            const savedKey = localStorage.getItem('gemini_api_key');
+            if (savedKey) {
+                geminiKeyInput.value = savedKey;
+            }
+
+            // Sync slider outputs
+            chunkSizeSlider.addEventListener('input', (e) => {
+                chunkSizeVal.textContent = e.target.value;
+            });
+            chunkOverlapSlider.addEventListener('input', (e) => {
+                chunkOverlapVal.textContent = e.target.value;
+            });
+
+            // Toggle API Key field based on LLM choice
+            llmProviderSelect.addEventListener('change', (e) => {
+                if (e.target.value === 'gemini') {
+                    apiKeyContainer.style.display = 'flex';
+                } else {
+                    apiKeyContainer.style.display = 'none';
+                }
+            });
+
+            // Store API Key when typed
+            geminiKeyInput.addEventListener('change', (e) => {
+                localStorage.setItem('gemini_api_key', e.target.value);
+            });
+
+            // Tab logic
+            const tabButtons = document.querySelectorAll('.tab-btn');
+            tabButtons.forEach(btn => {
+                btn.addEventListener('click', () => {
+                    tabButtons.forEach(b => b.classList.remove('active'));
+                    btn.classList.add('active');
+
+                    const tabId = btn.getAttribute('data-tab');
+                    document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+                    document.getElementById(`tab-${tabId}`).classList.add('active');
+
+                    if (tabId === 'explorer') {
+                        loadChunksInExplorer();
+                    }
+                });
+            });
+
+            // Modal actions
+            openTextModalBtn.addEventListener('click', () => {
+                modalDocTitle.value = `document_${Date.now()}.txt`;
+                modalDocText.value = '';
+                textModal.style.display = 'flex';
+            });
+            const closeModal = () => textModal.style.display = 'none';
+            closeTextModalBtn.addEventListener('click', closeModal);
+            cancelTextModalBtn.addEventListener('click', closeModal);
+
+            // Text Submit Ingestion
+            submitTextModalBtn.addEventListener('click', ingestText);
+
+            // File Upload Ingestion
+            fileUploader.addEventListener('change', uploadFile);
+
+            // Chat actions
+            sendChatBtn.addEventListener('click', submitQuery);
+            chatInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    submitQuery();
+                }
+            });
+
+            // Refresh actions
+            refreshExplorerBtn.addEventListener('click', loadChunksInExplorer);
+            clearDbBtn.addEventListener('click', clearDatabase);
+            clearLogsBtn.addEventListener('click', () => {
+                terminalWindow.innerHTML = '';
+            });
+
+            // Retriever Tester actions
+            runRetrieverBtn.addEventListener('click', runStandaloneRetrieval);
+            retrieverQueryInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    runStandaloneRetrieval();
+                }
+            });
+
+            // Start status polling
+            pollStatus();
+            setInterval(pollStatus, 2000);
+
+            // Start logs polling
+            setInterval(pollLogs, 1000);
+        });
+
+        // -------------------------------------------------------------
+        // Ingestion & Query Operations
+        // -------------------------------------------------------------
+
+        async function runStandaloneRetrieval() {
+            const queryText = retrieverQueryInput.value.trim();
+            if (!queryText) {
+                alert('Please enter a search query first.');
+                return;
+            }
+
+            runRetrieverBtn.disabled = true;
+            runRetrieverBtn.innerHTML = '<div class="spinner" style="width: 14px; height: 14px; border-width: 2px;"></div> Searching...';
+
+            try {
+                const response = await fetch(`${API_BASE}/retrieve`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        query: queryText,
+                        top_k: parseInt(retrieverTopKSelect.value)
+                    })
+                });
+
+                const data = await response.json();
+                if (response.ok) {
+                    if (data.status === 'empty') {
+                        retrievedCardsContainer.innerHTML = `
+                            <div style="text-align: center; color: var(--danger); padding: 4rem; background: var(--glass-bg); border: 1px solid var(--glass-border); border-radius: 12px;">
+                                ⚠️ Vector database is empty. Please ingest a PDF or text document in the sidebar first.
+                            </div>
+                        `;
+                        retrieverAnalytics.style.display = 'none';
+                        return;
+                    }
+
+                    retrieverAnalytics.style.display = 'grid';
+                    
+                    // Render stats
+                    const configRes = await fetch(`${API_BASE}/config`);
+                    const configData = await configRes.json();
+                    
+                    retrieverIndexType.textContent = configData.index_type || 'FlatL2';
+                    retrieverSearchPool.textContent = `${configData.total_chunks} chunks`;
+                    retrieverReturnedCount.textContent = `${data.retrieved_chunks.length} chunks`;
+
+                    // Render Vector Fingerprint
+                    reqEmbDim.textContent = data.query_embedding_dimension;
+                    
+                    // Render Vector Raw Preview
+                    queryVectorRaw.textContent = `[${data.query_embedding_preview.map(v => v.toFixed(4)).join(', ')}, ...]`;
+                    
+                    // Render Vector Cell Grid
+                    queryVectorGrid.innerHTML = '';
+                    data.query_embedding_preview.forEach(val => {
+                        const cell = document.createElement('div');
+                        cell.className = 'vector-cell';
+                        
+                        const bound = 0.15;
+                        const norm = Math.max(-1, Math.min(1, val / bound));
+                        
+                        let color;
+                        if (norm > 0) {
+                            color = `rgba(6, 182, 212, ${norm})`;
+                        } else {
+                            color = `rgba(236, 72, 153, ${Math.abs(norm)})`;
+                        }
+                        
+                        cell.style.backgroundColor = color;
+                        cell.title = `Value: ${val.toFixed(6)}`;
+                        queryVectorGrid.appendChild(cell);
+                    });
+
+                    // Render Retrieved Cards
+                    retrievedCardsContainer.innerHTML = '';
+                    if (data.retrieved_chunks.length === 0) {
+                        retrievedCardsContainer.innerHTML = '<div style="text-align:center; padding:2rem;">No matching chunks found.</div>';
+                    } else {
+                        data.retrieved_chunks.forEach((chunk, i) => {
+                            const card = document.createElement('div');
+                            card.className = 'source-card';
+                            card.style.borderLeft = `4px solid ${i === 0 ? 'var(--success)' : i === 1 ? 'var(--secondary)' : 'var(--primary)'}`;
+                            card.style.marginBottom = '1rem';
+                            card.style.display = 'block';
+
+                            const scorePercentage = (chunk.similarity * 100).toFixed(1);
+
+                            card.innerHTML = `
+                                <div class="source-card-header">
+                                    <span class="source-card-title" style="font-size: 0.9rem; font-weight: 700;">
+                                        <span class="badge" style="background-color: ${i === 0 ? 'rgba(16, 185, 129, 0.15)' : i === 1 ? 'rgba(6, 182, 212, 0.15)' : 'rgba(139, 92, 246, 0.15)'}; border: 1px solid ${i === 0 ? 'var(--success)' : i === 1 ? 'var(--secondary)' : 'var(--primary)'}; color: ${i === 0 ? 'var(--success)' : i === 1 ? 'var(--secondary-light)' : 'var(--primary-light)'};">Rank ${i + 1}</span>
+                                        ${escapeHtml(chunk.source)} (Part ${chunk.chunk_index}/${chunk.total_chunks})
+                                    </span>
+                                    <span class="source-card-score" style="font-size: 0.9rem; color: ${i === 0 ? 'var(--success)' : i === 1 ? 'var(--secondary-light)' : 'var(--primary-light)'};">Similarity: ${scorePercentage}%</span>
+                                </div>
+                                
+                                <div class="retriever-score-bar-container">
+                                    <div class="retriever-score-bar" style="width: ${scorePercentage}%; background: ${i === 0 ? 'var(--success)' : i === 1 ? 'var(--secondary)' : 'var(--primary)'};"></div>
+                                </div>
+
+                                <div class="source-card-text" style="margin-top: 0.75rem; font-size: 0.875rem; line-height: 1.5; color: var(--text-primary); max-height: 200px; overflow-y: auto;">
+                                    ${escapeHtml(chunk.text)}
+                                </div>
+
+                                <div style="display:flex; justify-content:space-between; font-size:0.75rem; color:var(--text-muted); font-family:var(--font-mono); margin-top:0.5rem; border-top: 1px solid var(--glass-border); padding-top:0.5rem;">
+                                    <span>Vector Index ID: ${chunk.id}</span>
+                                    <span>L2 Euclidean Distance: ${chunk.distance.toFixed(6)}</span>
+                                </div>
+                            `;
+                            retrievedCardsContainer.appendChild(card);
+                        });
+                    }
+                } else {
+                    alert(`Retrieval Error: ${data.detail || 'Server error.'}`);
+                }
+            } catch (err) {
+                alert(`Error connecting to server for retrieval: ${err.message}`);
+            } finally {
+                runRetrieverBtn.disabled = false;
+                runRetrieverBtn.innerHTML = '<i class="fa-solid fa-magnifying-glass"></i> Retrieve Chunks';
+            }
+        }
+
+        async function ingestText() {
+            const title = modalDocTitle.value.trim();
+            const text = modalDocText.value.trim();
+            if (!text) {
+                alert('Please enter document content first.');
+                return;
+            }
+
+            submitTextModalBtn.disabled = true;
+            submitTextModalBtn.innerHTML = '<div class="spinner" style="width: 14px; height: 14px; border-width: 2px;"></div> Processing...';
+
+            triggerPipelineUI('ingestion', 'Active');
+
+            try {
+                const response = await fetch(`${API_BASE}/ingest-text`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        title: title,
+                        text: text,
+                        chunk_size: parseInt(chunkSizeSlider.value),
+                        chunk_overlap: parseInt(chunkOverlapSlider.value),
+                        index_type: indexTypeSelect.value
+                    })
+                });
+
+                const data = await response.json();
+                if (response.ok) {
+                    addSystemMessage(`📄 Ingested document: **${title}** successfully! Created **${data.chunks_count} chunks** saved to **FAISS (${indexTypeSelect.value})**.`);
+                    textModal.style.display = 'none';
+                    triggerPipelineUI('ingestion', 'Success');
+                    triggerPipelineUI('chunking', 'Success');
+                    triggerPipelineUI('embedding', 'Success');
+                    triggerPipelineUI('storage', 'Success');
+                    pollStatus();
+                } else {
+                    addSystemMessage(`❌ Ingestion failed: ${data.detail || 'Unknown server error.'}`);
+                    triggerPipelineUI('ingestion', 'Failed');
+                }
+            } catch (err) {
+                addSystemMessage(`❌ Error connecting to server for text ingestion: ${err.message}`);
+                triggerPipelineUI('ingestion', 'Failed');
+            } finally {
+                submitTextModalBtn.disabled = false;
+                submitTextModalBtn.innerHTML = '<i class="fa-solid fa-bolt"></i> Ingest & Index';
+            }
+        }
+
+        async function uploadFile(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            // Set loading visual
+            const uploadBox = document.querySelector('.file-upload-container');
+            const originalHTML = uploadBox.innerHTML;
+            uploadBox.innerHTML = '<div class="spinner" style="margin: 0.5rem auto;"></div><p style="font-size:0.8rem;">Parsing & encoding file...</p>';
+
+            triggerPipelineUI('ingestion', 'Active');
+
+            const formData = new FormData();
+            formData.append('file', file);
+            formData.append('chunk_size', parseInt(chunkSizeSlider.value));
+            formData.append('chunk_overlap', parseInt(chunkOverlapSlider.value));
+            formData.append('index_type', indexTypeSelect.value);
+
+            try {
+                const response = await fetch(`${API_BASE}/ingest-file`, {
+                    method: 'POST',
+                    body: formData
+                });
+
+                const data = await response.json();
+                if (response.ok) {
+                    addSystemMessage(`📄 Extracted & indexed file: **${file.name}** successfully into **${data.chunks_count} chunks** in FAISS.`);
+                    triggerPipelineUI('ingestion', 'Success');
+                    triggerPipelineUI('chunking', 'Success');
+                    triggerPipelineUI('embedding', 'Success');
+                    triggerPipelineUI('storage', 'Success');
+                    pollStatus();
+                } else {
+                    addSystemMessage(`❌ File ingestion error: ${data.detail || 'Unknown server error.'}`);
+                    triggerPipelineUI('ingestion', 'Failed');
+                }
+            } catch (err) {
+                addSystemMessage(`❌ Network error uploading file: ${err.message}`);
+                triggerPipelineUI('ingestion', 'Failed');
+            } finally {
+                uploadBox.innerHTML = originalHTML;
+                fileUploader.value = ''; // Reset input so we can upload same file again if desired
+            }
+        }
+
+        async function submitQuery() {
+            const queryText = chatInput.value.trim();
+            if (!queryText) return;
+
+            // Add user bubble
+            addUserMessage(queryText);
+            chatInput.value = '';
+
+            // Add thinking bubble
+            const thinkingId = addThinkingMessage();
+
+            triggerPipelineUI('retrieval', 'Active');
+            triggerPipelineUI('generation', 'Active');
+
+            try {
+                const payload = {
+                    query: queryText,
+                    top_k: 3,
+                    llm_provider: llmProviderSelect.value
+                };
+
+                if (llmProviderSelect.value === 'gemini') {
+                    payload.api_key = geminiKeyInput.value.trim();
+                }
+
+                const response = await fetch(`${API_BASE}/query`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                const data = await response.json();
+                removeThinkingMessage(thinkingId);
+
+                if (response.ok) {
+                    if (data.status === 'empty') {
+                        addSystemMessage(data.answer);
+                        triggerPipelineUI('retrieval', 'Failed');
+                        triggerPipelineUI('generation', 'Failed');
+                        return;
+                    }
+
+                    // Format answer with bold markdown logic and linebreaks
+                    const formattedAnswer = formatMarkdown(data.answer);
+
+                    // Assembly retrieved sources display
+                    let sourcesHtml = '';
+                    if (data.retrieved_chunks && data.retrieved_chunks.length > 0) {
+                        sourcesHtml = `
+                            <div class="sources-container">
+                                <div class="sources-header" onclick="toggleSourcesCollapse(this)">
+                                    <span><i class="fa-solid fa-magnifying-glass-location"></i> Retrieved Contexts (Top-${data.retrieved_chunks.length})</span>
+                                    <span>Expand <i class="fa-solid fa-chevron-down"></i></span>
+                                </div>
+                                <div class="sources-list" style="display: none;">
+                                    ${data.retrieved_chunks.map((chunk, i) => `
+                                        <div class="source-card">
+                                            <div class="source-card-header">
+                                                <span class="source-card-title"><i class="fa-solid fa-file"></i> ${chunk.source} (Part ${chunk.chunk_index}/${chunk.total_chunks})</span>
+                                                <span class="source-card-score">Score: ${(chunk.similarity * 100).toFixed(1)}%</span>
+                                            </div>
+                                            <div class="source-card-text">${escapeHtml(chunk.text)}</div>
+                                            <div style="font-size: 0.7rem; color: var(--text-muted); margin-top: 0.25rem; text-align: right; font-family: var(--font-mono);">
+                                                Vector index ID: ${chunk.id} | L2 Distance: ${chunk.distance.toFixed(4)}
+                                            </div>
+                                        </div>
+                                    `).join('')}
+                                </div>
+                                <div class="prompt-preview-container">
+                                    <div class="prompt-preview-title"><i class="fa-solid fa-terminal"></i> Combined Context System Prompt</div>
+                                    <div class="prompt-preview-content">${escapeHtml(data.compiled_prompt)}</div>
+                                </div>
+                            </div>
+                        `;
+                    }
+
+                    addSystemMessage(formattedAnswer + sourcesHtml);
+                    triggerPipelineUI('retrieval', 'Success');
+                    triggerPipelineUI('generation', 'Success');
+                } else {
+                    addSystemMessage(`❌ Query failed: ${data.detail || 'Server error.'}`);
+                    triggerPipelineUI('retrieval', 'Failed');
+                    triggerPipelineUI('generation', 'Failed');
+                }
+            } catch (err) {
+                removeThinkingMessage(thinkingId);
+                addSystemMessage(`❌ Communication failure: ${err.message}`);
+                triggerPipelineUI('retrieval', 'Failed');
+                triggerPipelineUI('generation', 'Failed');
+            }
+        }
+
+        async function clearDatabase() {
+            if (!confirm('Are you sure you want to clear the entire FAISS Vector Database? This will erase all indexed chunks.')) return;
+
+            try {
+                const response = await fetch(`${API_BASE}/clear`, { method: 'POST' });
+                const data = await response.json();
+                if (response.ok) {
+                    addSystemMessage('🧹 **Vector database cleared.** All indices and chunk collections have been purged.');
+                    // Reset steps UI
+                    Object.values(pipelineSteps).forEach(step => {
+                        step.classList.remove('active');
+                        step.querySelector('.step-status').textContent = 'Idle';
+                    });
+                    pollStatus();
+                    loadChunksInExplorer();
+                } else {
+                    alert(`Failed to clear database: ${data.detail || 'Error'}`);
+                }
+            } catch (err) {
+                alert(`Error: ${err.message}`);
+            }
+        }
+
+        async function loadChunksInExplorer() {
+            try {
+                const response = await fetch(`${API_BASE}/chunks`);
+                const data = await response.json();
+
+                explorerTableBody.innerHTML = '';
+                if (!data.chunks || data.chunks.length === 0) {
+                    explorerTableBody.innerHTML = `
+                        <tr>
+                            <td colspan="5" style="text-align: center; color: var(--text-muted); padding: 3rem;">
+                                Vector index is currently empty. Ingest text or files to populate the database.
+                            </td>
+                        </tr>
+                    `;
+                    return;
+                }
+
+                data.chunks.forEach(chunk => {
+                    const row = document.createElement('tr');
+
+                    const vectorPreviewText = chunk.vector_preview && chunk.vector_preview.length > 0
+                        ? `[${chunk.vector_preview.map(v => v.toFixed(3)).join(', ')}, ...]`
+                        : 'No vector preview';
+
+                    row.innerHTML = `
+                        <td><span class="badge badge-vector" style="font-family: var(--font-mono); font-size: 0.8rem;">ID: ${chunk.id}</span></td>
+                        <td><span class="badge badge-source">${escapeHtml(chunk.source)}</span></td>
+                        <td><div style="font-weight: 500;">${chunk.chunk_index} / ${chunk.total_chunks}</div></td>
+                        <td style="max-width: 500px; word-break: break-all; font-size: 0.85rem; line-height: 1.4;">${escapeHtml(chunk.text)}</td>
+                        <td>
+                            <div style="font-size: 0.75rem; color: var(--text-secondary); font-family: var(--font-mono); word-break: break-all;">
+                                ${vectorPreviewText}
+                            </div>
+                            <div style="font-size: 0.65rem; color: var(--text-muted); margin-top: 0.25rem;">
+                                Dimension: ${chunk.vector_dimension} floats
+                            </div>
+                        </td>
+                    `;
+                    explorerTableBody.appendChild(row);
+                });
+            } catch (err) {
+                explorerTableBody.innerHTML = `<tr><td colspan="5" style="text-align:center; color: var(--danger);">Failed to retrieve chunks: ${err.message}</td></tr>`;
+            }
+        }
+
+        // -------------------------------------------------------------
+        // Polling & Visual Updates
+        // -------------------------------------------------------------
+
+        async function pollStatus() {
+            try {
+                const response = await fetch(`${API_BASE}/config`);
+                const data = await response.json();
+
+                backendConnected = true;
+                systemStatusDot.className = 'status-dot';
+                systemStatusDot.style.backgroundColor = 'var(--success)';
+                systemStatusDot.style.boxShadow = '0 0 8px var(--success)';
+                systemStatusText.textContent = 'Backend Status: Connected';
+
+                modelStatusText.textContent = data.is_model_loaded ? 'Ready (all-MiniLM-L6-v2)' : 'Loading...';
+                modelStatusText.style.color = data.is_model_loaded ? 'var(--success)' : 'var(--warning)';
+
+                chunkCountText.textContent = data.total_chunks;
+
+                // Keep index select in sync if user changes backend settings
+                if (data.index_type !== indexTypeSelect.value) {
+                    indexTypeSelect.value = data.index_type;
+                }
+            } catch (err) {
+                backendConnected = false;
+                systemStatusDot.className = 'status-dot loading';
+                systemStatusDot.style.backgroundColor = 'var(--danger)';
+                systemStatusDot.style.boxShadow = '0 0 8px var(--danger)';
+                systemStatusText.textContent = 'Backend Status: Disconnected';
+                modelStatusText.textContent = 'Offline';
+                modelStatusText.style.color = 'var(--danger)';
+            }
+        }
+
+        let lastFetchedLogIndex = 0;
+        async function pollLogs() {
+            if (!backendConnected) return;
+            try {
+                const response = await fetch(`${API_BASE}/logs`);
+                const data = await response.json();
+
+                const logs = data.logs || [];
+                if (logs.length > lastFetchedLogIndex) {
+                    // We only append new logs
+                    const newLogs = logs.slice(lastFetchedLogIndex);
+                    newLogs.forEach(log => {
+                        const entry = document.createElement('div');
+                        entry.className = 'log-entry';
+                        entry.innerHTML = `
+                            <span class="log-time">[${log.timestamp}]</span>
+                            <span class="log-level ${log.level}">[${log.level}]</span>
+                            <span class="log-text">${escapeHtml(log.message)}</span>
+                        `;
+                        terminalWindow.appendChild(entry);
+                    });
+
+                    lastFetchedLogIndex = logs.length;
+                    // Scroll to bottom
+                    terminalWindow.scrollTop = terminalWindow.scrollHeight;
+                }
+
+                // If logs array was cleared, reset count
+                if (logs.length === 0) {
+                    lastFetchedLogIndex = 0;
+                }
+            } catch (err) {
+                // Ignore log fetching failures
+            }
+        }
+
+        // -------------------------------------------------------------
+        // View Helper Functions
+        // -------------------------------------------------------------
+
+        function triggerPipelineUI(stage, status) {
+            const el = pipelineSteps[stage];
+            if (!el) return;
+
+            // Clean state
+            el.classList.remove('active');
+            const statusEl = el.querySelector('.step-status');
+
+            if (status === 'Active') {
+                el.classList.add('active');
+                statusEl.textContent = 'Running...';
+                statusEl.style.color = 'var(--warning)';
+            } else if (status === 'Success') {
+                statusEl.textContent = 'Done';
+                statusEl.style.color = 'var(--success)';
+            } else if (status === 'Failed') {
+                statusEl.textContent = 'Error';
+                statusEl.style.color = 'var(--danger)';
+            }
+        }
+
+        function addUserMessage(text) {
+            const msg = document.createElement('div');
+            msg.className = 'chat-message user';
+            msg.innerHTML = `<div class="message-bubble">${escapeHtml(text)}</div>`;
+            chatFeed.appendChild(msg);
+            chatFeed.scrollTop = chatFeed.scrollHeight;
+        }
+
+        function addSystemMessage(htmlContent) {
+            const msg = document.createElement('div');
+            msg.className = 'chat-message system';
+            msg.innerHTML = `<div class="message-bubble">${htmlContent}</div>`;
+            chatFeed.appendChild(msg);
+            chatFeed.scrollTop = chatFeed.scrollHeight;
+        }
+
+        function addThinkingMessage() {
+            const id = 'think-' + Date.now();
+            const msg = document.createElement('div');
+            msg.className = 'chat-message system';
+            msg.id = id;
+            msg.innerHTML = `
+                <div class="message-bubble" style="display: flex; align-items: center; gap: 0.5rem; color: var(--text-secondary);">
+                    <div class="spinner" style="width: 14px; height: 14px; border-width: 2px;"></div>
+                    <span>Processing search and synthesizing answer...</span>
+                </div>
+            `;
+            chatFeed.appendChild(msg);
+            chatFeed.scrollTop = chatFeed.scrollHeight;
+            return id;
+        }
+
+        function removeThinkingMessage(id) {
+            const el = document.getElementById(id);
+            if (el) el.remove();
+        }
+
+        function toggleSourcesCollapse(headerEl) {
+            const listEl = headerEl.nextElementSibling;
+            const iconEl = headerEl.querySelector('span:last-child i');
+
+            if (listEl.style.display === 'none') {
+                listEl.style.display = 'grid';
+                headerEl.querySelector('span:last-child').innerHTML = 'Collapse <i class="fa-solid fa-chevron-up"></i>';
+            } else {
+                listEl.style.display = 'none';
+                headerEl.querySelector('span:last-child').innerHTML = 'Expand <i class="fa-solid fa-chevron-down"></i>';
+            }
+        }
+
+        // Sanitizers & Formatters
+        function escapeHtml(text) {
+            return text
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#039;");
+        }
+
+        function formatMarkdown(text) {
+            // Very simple formatter to make text bold or add bullet breaks
+            let html = escapeHtml(text);
+            // Replace double newlines with paragraphs
+            html = html.split('\n\n').map(p => `<p>${p}</p>`).join('');
+            // Replace single newlines with break tags in paragraphs
+            html = html.replace(/\n/g, '<br>');
+            // Replace **bold** with <strong>bold</strong>
+            html = html.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+            // Bullet point parsing
+            html = html.replace(/\*\s(.*?)(<br>|$)/g, '<li>$1</li>');
+            html = html.replace(/(<li>.*?<\/li>)/g, '<ul>$1</ul>');
+            // Clean nested list tags if any
+            html = html.replace(/<\/ul><ul>/g, '');
+            return html;
+        }
+    </script>
+</body>
+
+</html>
