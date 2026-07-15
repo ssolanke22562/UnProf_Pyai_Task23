@@ -15,6 +15,16 @@ import pypdf
 from google import genai
 from google.genai import errors
 
+# LangChain Imports for Chat Message History and Memory
+try:
+    from langchain_core.chat_history import InMemoryChatMessageHistory
+    from langchain_core.messages import HumanMessage, AIMessage
+except ImportError:
+    InMemoryChatMessageHistory = None
+    HumanMessage = None
+    AIMessage = None
+
+
 # Configure Logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("rag-app")
@@ -239,6 +249,80 @@ def parse_pdf(file_path: str) -> str:
         raise e
 
 # -------------------------------------------------------------
+# Session Memory Store (using LangChain message history representation)
+# -------------------------------------------------------------
+session_histories: Dict[str, Any] = {}
+
+def get_session_history(session_id: str):
+    global session_histories
+    if InMemoryChatMessageHistory is None:
+        return None
+    if session_id not in session_histories:
+        session_histories[session_id] = InMemoryChatMessageHistory()
+    return session_histories[session_id]
+
+def format_chat_history_for_prompt(history) -> str:
+    if history is None:
+        return ""
+    messages = history.messages
+    formatted = []
+    for msg in messages:
+        if isinstance(msg, HumanMessage):
+            formatted.append(f"User: {msg.content}")
+        elif isinstance(msg, AIMessage):
+            formatted.append(f"Model: {msg.content}")
+    return "\n".join(formatted)
+
+def reformulate_query(query: str, history, api_key: Optional[str], llm_provider: str) -> str:
+    if history is None:
+        return query
+    messages = history.messages
+    if not messages:
+        return query
+
+    if llm_provider == "mock" or not api_key:
+        add_log("Using Local Synthesis (Mock) for query reformulation...")
+        lower_query = query.lower()
+        pronouns = [" it", " they", " this", " that", " these", " those", " he", " she", " them", " there", " here", " predict", " cause"]
+        has_pronoun = any(p in lower_query or lower_query.startswith(p.strip()) for p in pronouns)
+        if has_pronoun and len(messages) >= 2:
+            last_msg = messages[-2].content  # User query of last turn
+            words = [w for w in last_msg.replace(".", "").split() if len(w) > 4 and w.lower() not in ["about", "their", "there", "would", "could", "should"]]
+            keyword = words[0] if words else "earthquake"
+            reformulated = f"{query} (relating to {keyword})"
+            add_log(f"Mock Reformulated Query: '{query}' -> '{reformulated}'")
+            return reformulated
+        return query
+
+    try:
+        add_log("Reformulating follow-up query using Gemini API and chat history...")
+        client = genai.Client(api_key=api_key)
+        
+        history_str = ""
+        for msg in messages:
+            role = "User" if isinstance(msg, HumanMessage) else "Assistant"
+            history_str += f"{role}: {msg.content}\n"
+            
+        prompt = f"""Given the following conversation history and a follow-up question, rewrite the follow-up question to be a standalone question (in English) that contains all necessary context from the conversation history, suitable for document retrieval. Do not answer the question, just return the reformulated question text and nothing else.
+
+Conversation History:
+{history_str}
+Follow-up Question: {query}
+
+Standalone Question:"""
+
+        response = client.models.generate_content(
+            model='gemini-2.5-flash',
+            contents=prompt
+        )
+        reformulated = response.text.strip()
+        add_log(f"Gemini Reformulated Query: '{query}' -> '{reformulated}'")
+        return reformulated
+    except Exception as ex:
+        add_log(f"Gemini query reformulation failed: {str(ex)}. Using original query.", "WARNING")
+        return query
+
+# -------------------------------------------------------------
 # API Schemas
 # -------------------------------------------------------------
 
@@ -255,6 +339,7 @@ class QueryRequest(BaseModel):
     api_key: Optional[str] = None
     llm_provider: str = "mock"  # "mock" or "gemini"
     system_instruction: Optional[str] = None
+    session_id: Optional[str] = "default"
 
 # -------------------------------------------------------------
 # Endpoint Routes
@@ -505,27 +590,30 @@ def run_query(req: QueryRequest):
         }
         
     try:
-        add_log(f"--- Query Processing & Retrieval Stage ---")
-        add_log(f"User Query: \"{req.query}\"")
+        session_id = req.session_id or "default"
+        session_history = get_session_history(session_id)
         
-        # 1. Vectorize query
+        # 1. Query Reformulation Step using Chat History
+        add_log(f"--- Query Processing & Reformulation Stage ---")
+        add_log(f"Original User Query: \"{req.query}\"")
+        
+        search_query = reformulate_query(req.query, session_history, req.api_key, req.llm_provider)
+        
+        # 2. Vectorize the search query (reformulated or original)
         add_log("Computing query vector embedding...")
-        query_vector = embedding_model.encode([req.query])[0]
+        query_vector = embedding_model.encode([search_query])[0]
         query_vector_np = np.array([query_vector], dtype="float32")
         
-        # 2. Similarity Search in FAISS
-        # D: Distances (L2 distance), I: Indices of vector neighbors
+        # 3. Similarity Search in FAISS
         top_k = min(req.top_k, faiss_index.ntotal)
-        add_log(f"Searching FAISS index ({INDEX_TYPE}) for Top-{top_k} matching chunks...")
+        add_log(f"Searching FAISS index ({INDEX_TYPE}) for Top-{top_k} matching chunks based on query: \"{search_query}\"...")
         D, I = faiss_index.search(query_vector_np, top_k)
         
-        # 3. Retrieve chunks
+        # 4. Retrieve chunks
         retrieved_chunks = []
         for i, idx in enumerate(I[0]):
             if idx != -1 and idx in chunk_metadata_store:
                 distance = float(D[0][i])
-                # Convert L2 distance to a standard similarity score:
-                # similarity = 1 / (1 + L2_distance)
                 similarity_score = 1.0 / (1.0 + distance)
                 
                 chunk_data = chunk_metadata_store[idx]
@@ -540,38 +628,49 @@ def run_query(req: QueryRequest):
                 })
                 add_log(f"Match {i+1}: Source='{chunk_data['source']}', Score={similarity_score:.4f} (L2 Distance={distance:.4f})")
                 
-        # 4. Construct context block
+        # 5. Construct context block
         context_block = "\n\n".join([
             f"--- Source: {c['source']} (Part {c['chunk_index']}/{c['total_chunks']}) ---\n{c['text']}" 
             for c in retrieved_chunks
         ])
         
-        # 5. Compile Prompt
+        # Format chat history for context injection
+        chat_history_str = format_chat_history_for_prompt(session_history)
+        history_injection = ""
+        if chat_history_str:
+            history_injection = f"\nRecent Chat History:\n{chat_history_str}\n"
+        
+        # 6. Compile Prompt
         system_prompt = req.system_instruction or "You are a helpful assistant. Use the provided context to answer the query accurately. If the answer cannot be determined from the context, state that you cannot find the answer in the provided documents."
         
         full_prompt = f"""System: {system_prompt}
 
 Retrieved Grounding Context:
 {context_block}
-
+{history_injection}
 User Query: {req.query}
 
 Answer:"""
         
-        # 6. LLM Generation
+        # 7. LLM Generation
         answer_text = ""
         add_log(f"--- LLM Generation Stage ({req.llm_provider.upper()}) ---")
         
+        history_list = []
+        if session_history:
+            for msg in session_history.messages:
+                role = "user" if isinstance(msg, HumanMessage) else "model"
+                history_list.append({"role": role, "content": msg.content})
+                
         if req.llm_provider == "gemini":
             api_key = req.api_key or os.environ.get("GEMINI_API_KEY")
             if not api_key:
                 add_log("Gemini API key missing. Falling back to Mock LLM...", "WARNING")
-                answer_text = get_mock_response(req.query, retrieved_chunks)
+                answer_text = get_mock_response(req.query, retrieved_chunks, history_list)
             else:
                 try:
-                    add_log("Sending prompt + retrieved contexts to Gemini API...")
+                    add_log("Sending prompt + history + contexts to Gemini API...")
                     client = genai.Client(api_key=api_key)
-                    # We will use gemini-2.5-flash as the standard fast response model
                     response = client.models.generate_content(
                         model='gemini-2.5-flash',
                         contents=full_prompt
@@ -580,24 +679,53 @@ Answer:"""
                     add_log("Gemini response generated successfully.")
                 except Exception as ex:
                     add_log(f"Gemini API execution error: {str(ex)}. Falling back to Mock LLM.", "ERROR")
-                    answer_text = f"**[Gemini API Error - Mock Fallback Used]**\n\n" + get_mock_response(req.query, retrieved_chunks)
+                    answer_text = f"**[Gemini API Error - Mock Fallback Used]**\n\n" + get_mock_response(req.query, retrieved_chunks, history_list)
         else:
             # Mock LLM response
             add_log("Generating answer locally using context synthesis (Mock LLM)...")
-            answer_text = get_mock_response(req.query, retrieved_chunks)
+            answer_text = get_mock_response(req.query, retrieved_chunks, history_list)
+            
+        # 8. Update Session History with current turn
+        if session_history is not None:
+            session_history.add_message(HumanMessage(content=req.query))
+            session_history.add_message(AIMessage(content=answer_text))
+            add_log(f"Conversation memory updated for session '{session_id}'. Total messages: {len(session_history.messages)}")
             
         return {
             "status": "success",
             "answer": answer_text,
             "retrieved_chunks": retrieved_chunks,
-            "compiled_prompt": full_prompt
+            "compiled_prompt": full_prompt,
+            "reformulated_query": search_query,
+            "session_id": session_id
         }
         
     except Exception as e:
         add_log(f"Query processing failed: {str(e)}", "ERROR")
         raise HTTPException(status_code=500, detail=str(e))
 
-def get_mock_response(query: str, chunks: List[Dict[str, Any]]) -> str:
+@app.get("/api/history")
+def get_history(session_id: str = "default"):
+    history = get_session_history(session_id)
+    if history is None:
+        return {"history": []}
+    
+    messages = []
+    for msg in history.messages:
+        role = "user" if isinstance(msg, HumanMessage) else "model"
+        messages.append({"role": role, "content": msg.content})
+    return {"history": messages}
+
+@app.post("/api/history/clear")
+def clear_history(session_id: str = "default"):
+    history = get_session_history(session_id)
+    if history is not None:
+        history.clear()
+        add_log(f"Cleared chat history for session '{session_id}'.")
+        return {"status": "success", "message": f"History for session '{session_id}' cleared."}
+    return {"status": "error", "message": "LangChain core history not loaded."}
+
+def get_mock_response(query: str, chunks: List[Dict[str, Any]], history: Optional[List[Dict[str, str]]] = None) -> str:
     """Generates a synthetic grounded summary highlighting the retrieved chunks."""
     if not chunks:
         return "I could not find any relevant documents in the database to answer your query."
@@ -611,7 +739,10 @@ def get_mock_response(query: str, chunks: List[Dict[str, Any]]) -> str:
         excerpt = ". ".join(sentences[:3])
         if len(sentences) > 3:
             excerpt += "..."
-        summary += f"    > \"{excerpt}\"\n\n"
+        summary += "    > \"" + excerpt + "\"\n\n"
+        
+    if history and len(history) > 0:
+        summary += f"\n*(Note: Found {len(history)} previous message(s) in LangChain conversation memory. Used history-aware query reformulation for search retrieval.)*\n"
         
     summary += "*(Note: To get fully natural, synthesized sentences using LLM capabilities, toggle Gemini API mode in the sidebar and paste your Gemini API Key.)*"
     return summary

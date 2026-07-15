@@ -155,10 +155,15 @@
 
                     <!-- Chat Input -->
                     <div class="chat-input-container">
+                        <button class="btn btn-secondary" id="reset-chat-btn"
+                            title="Clear Chat History & Memory"
+                            style="height: 48px; border-radius: 12px; padding: 0 1rem; flex-shrink: 0; display: flex; align-items: center; gap: 0.4rem;">
+                            <i class="fa-solid fa-rotate-left"></i> Reset
+                        </button>
                         <textarea class="chat-input" id="chat-input"
                             placeholder="Ask a question about your ingested documents... (Press Enter to send)"></textarea>
                         <button class="btn" id="send-chat-btn"
-                            style="height: 48px; border-radius: 12px; width: 56px; padding: 0;">
+                            style="height: 48px; border-radius: 12px; width: 56px; padding: 0; flex-shrink: 0;">
                             <i class="fa-solid fa-paper-plane"></i>
                         </button>
                     </div>
@@ -253,8 +258,17 @@
                                 <div class="step-status">Idle</div>
                             </div>
 
-                            <div class="step-card" id="step-retrieval">
+                            <div class="step-card" id="step-reformulation">
                                 <div class="step-number">5</div>
+                                <div class="step-info">
+                                    <div class="step-title">Query Reformulation</div>
+                                    <div class="step-desc">Rewriting follow-up query using chat history memory into standalone question.</div>
+                                </div>
+                                <div class="step-status">Idle</div>
+                            </div>
+
+                            <div class="step-card" id="step-retrieval">
+                                <div class="step-number">6</div>
                                 <div class="step-info">
                                     <div class="step-title">Vector Similarity Search</div>
                                     <div class="step-desc">Computing query distance in vector space & gathering top
@@ -264,7 +278,7 @@
                             </div>
 
                             <div class="step-card" id="step-generation">
-                                <div class="step-number">6</div>
+                                <div class="step-number">7</div>
                                 <div class="step-info">
                                     <div class="step-title">LLM Response Generation</div>
                                     <div class="step-desc">Assembling retrieved context prompt & generating grounded
@@ -435,6 +449,7 @@
         const refreshExplorerBtn = document.getElementById('refresh-explorer-btn');
         const terminalWindow = document.getElementById('terminal-window');
         const clearLogsBtn = document.getElementById('clear-logs-btn');
+        const resetChatBtn = document.getElementById('reset-chat-btn');
 
         // Retriever Tester elements
         const retrieverQueryInput = document.getElementById('retriever-query');
@@ -461,6 +476,7 @@
             chunking: document.getElementById('step-chunking'),
             embedding: document.getElementById('step-embedding'),
             storage: document.getElementById('step-storage'),
+            reformulation: document.getElementById('step-reformulation'),
             retrieval: document.getElementById('step-retrieval'),
             generation: document.getElementById('step-generation')
         };
@@ -470,6 +486,11 @@
 
         // State variables
         let backendConnected = false;
+        let sessionId = sessionStorage.getItem('rag_session_id');
+        if (!sessionId) {
+            sessionId = 'session_' + Math.random().toString(36).substr(2, 9);
+            sessionStorage.setItem('rag_session_id', sessionId);
+        }
 
         // Initialize Settings
         document.addEventListener('DOMContentLoaded', () => {
@@ -536,6 +557,7 @@
 
             // Chat actions
             sendChatBtn.addEventListener('click', submitQuery);
+            resetChatBtn.addEventListener('click', resetConversation);
             chatInput.addEventListener('keydown', (e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
@@ -781,6 +803,40 @@
             }
         }
 
+        async function resetConversation() {
+            try {
+                addSystemMessage('🧹 **Resetting conversation memory...**');
+                const response = await fetch(`${API_BASE}/history/clear?session_id=${sessionId}`, {
+                    method: 'POST'
+                });
+                if (response.ok) {
+                    chatFeed.innerHTML = `
+                        <div class="chat-message system">
+                            <div class="message-bubble">
+                                <h3 style="margin-bottom: 0.5rem; font-family: var(--font-display); color: var(--secondary-light);">
+                                    Conversation Memory Cleared
+                                </h3>
+                                <p>The RAG chatbot conversation memory has been cleared. Subsequent questions will start fresh without context from previous turns.</p>
+                            </div>
+                        </div>
+                    `;
+                    // Reset steps UI
+                    if (pipelineSteps.reformulation) {
+                        pipelineSteps.reformulation.classList.remove('active');
+                        pipelineSteps.reformulation.querySelector('.step-status').textContent = 'Idle';
+                    }
+                    pipelineSteps.retrieval.classList.remove('active');
+                    pipelineSteps.retrieval.querySelector('.step-status').textContent = 'Idle';
+                    pipelineSteps.generation.classList.remove('active');
+                    pipelineSteps.generation.querySelector('.step-status').textContent = 'Idle';
+                } else {
+                    addSystemMessage('❌ Failed to clear conversation memory on server.');
+                }
+            } catch (err) {
+                addSystemMessage(`❌ Error clearing memory: ${err.message}`);
+            }
+        }
+
         async function submitQuery() {
             const queryText = chatInput.value.trim();
             if (!queryText) return;
@@ -792,6 +848,7 @@
             // Add thinking bubble
             const thinkingId = addThinkingMessage();
 
+            triggerPipelineUI('reformulation', 'Active');
             triggerPipelineUI('retrieval', 'Active');
             triggerPipelineUI('generation', 'Active');
 
@@ -799,7 +856,8 @@
                 const payload = {
                     query: queryText,
                     top_k: 3,
-                    llm_provider: llmProviderSelect.value
+                    llm_provider: llmProviderSelect.value,
+                    session_id: sessionId
                 };
 
                 if (llmProviderSelect.value === 'gemini') {
@@ -818,6 +876,7 @@
                 if (response.ok) {
                     if (data.status === 'empty') {
                         addSystemMessage(data.answer);
+                        triggerPipelineUI('reformulation', 'Failed');
                         triggerPipelineUI('retrieval', 'Failed');
                         triggerPipelineUI('generation', 'Failed');
                         return;
@@ -828,9 +887,20 @@
 
                     // Assembly retrieved sources display
                     let sourcesHtml = '';
+                    let reformulatedBox = '';
+                    if (data.reformulated_query && data.reformulated_query !== queryText) {
+                        reformulatedBox = `
+                            <div class="reformulated-query-box" style="margin-bottom: 0.75rem; padding: 0.5rem 0.75rem; background: rgba(245, 158, 11, 0.08); border: 1px dashed rgba(245, 158, 11, 0.4); border-radius: 8px; font-size: 0.825rem; color: #f59e0b; display: flex; align-items: center; gap: 0.5rem;">
+                                <i class="fa-solid fa-arrows-spin"></i>
+                                <span><strong>Reformulated standalone query:</strong> <em>"${escapeHtml(data.reformulated_query)}"</em></span>
+                            </div>
+                        `;
+                    }
+
                     if (data.retrieved_chunks && data.retrieved_chunks.length > 0) {
                         sourcesHtml = `
                             <div class="sources-container">
+                                ${reformulatedBox}
                                 <div class="sources-header" onclick="toggleSourcesCollapse(this)">
                                     <span><i class="fa-solid fa-magnifying-glass-location"></i> Retrieved Contexts (Top-${data.retrieved_chunks.length})</span>
                                     <span>Expand <i class="fa-solid fa-chevron-down"></i></span>
@@ -858,16 +928,19 @@
                     }
 
                     addSystemMessage(formattedAnswer + sourcesHtml);
+                    triggerPipelineUI('reformulation', 'Success');
                     triggerPipelineUI('retrieval', 'Success');
                     triggerPipelineUI('generation', 'Success');
                 } else {
                     addSystemMessage(`❌ Query failed: ${data.detail || 'Server error.'}`);
+                    triggerPipelineUI('reformulation', 'Failed');
                     triggerPipelineUI('retrieval', 'Failed');
                     triggerPipelineUI('generation', 'Failed');
                 }
             } catch (err) {
                 removeThinkingMessage(thinkingId);
                 addSystemMessage(`❌ Communication failure: ${err.message}`);
+                triggerPipelineUI('reformulation', 'Failed');
                 triggerPipelineUI('retrieval', 'Failed');
                 triggerPipelineUI('generation', 'Failed');
             }

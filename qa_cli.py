@@ -21,6 +21,15 @@ from sentence_transformers import SentenceTransformer
 from google import genai
 from google.genai import errors
 
+# LangChain Imports for Chat Message History and Memory
+try:
+    from langchain_core.chat_history import InMemoryChatMessageHistory
+    from langchain_core.messages import HumanMessage, AIMessage
+except ImportError:
+    InMemoryChatMessageHistory = None
+    HumanMessage = None
+    AIMessage = None
+
 # Configure DB Dir and Path resolution relative to this file
 DB_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(DB_DIR)
@@ -151,16 +160,96 @@ def generate_mock_answer(query, chunks):
     summary += "*(Note: To get fully natural, synthesized sentences using LLM capabilities, pass your Gemini API Key.)*"
     return summary, ""
 
-def generate_answer(query, chunks, api_key):
-    """Call Gemini API with grounded context and user query."""
+def generate_mock_answer_with_history(query, chunks, history_list):
+    """Generates a synthetic grounded summary highlighting the retrieved chunks and history context."""
+    if not chunks:
+        return "I could not find any relevant documents in the database to answer your query.", ""
+        
+    summary = f"**[Local Synthesis with Memory]** Here is the information retrieved from your documents:\n\n"
+    for i, chunk in enumerate(chunks):
+        summary += f"*   **From {chunk['source']} (Similarity: {chunk['similarity']:.2%}):** \n"
+        text = chunk['text']
+        sentences = text.replace('\n', ' ').split('. ')
+        excerpt = ". ".join(sentences[:3])
+        if len(sentences) > 3:
+            excerpt += "..."
+        summary += f"    > \"{excerpt}\"\n\n"
+        
+    if history_list and len(history_list) > 0:
+        summary += f"*(Note: Used history-aware reformulation of follow-up query with {len(history_list)} previous turns stored in LangChain chat history.)*\n\n"
+        
+    summary += "*(Note: To get fully natural, synthesized sentences using LLM capabilities, pass your Gemini API Key.)*"
+    return summary, ""
+
+def reformulate_query_cli(query, history, api_key, is_mock):
+    if not history or not history.messages:
+        return query
+        
+    if is_mock or not api_key:
+        lower_query = query.lower()
+        pronouns = [" it", " they", " this", " that", " these", " those", " he", " she", " them", " there", " here", " predict", " cause"]
+        has_pronoun = any(p in lower_query or lower_query.startswith(p.strip()) for p in pronouns)
+        if has_pronoun and len(history.messages) >= 2:
+            last_msg = history.messages[-2].content
+            words = [w for w in last_msg.replace(".", "").split() if len(w) > 4 and w.lower() not in ["about", "their", "there", "would", "could", "should"]]
+            keyword = words[0] if words else "earthquake"
+            reformulated = f"{query} (relating to {keyword})"
+            print(f"[*] (Mock Memory) Reformulated follow-up query: \"{reformulated}\"")
+            return reformulated
+        return query
+        
+    try:
+        client = genai.Client(api_key=api_key)
+        history_str = ""
+        for msg in history.messages:
+            role = "User" if isinstance(msg, HumanMessage) else "Assistant"
+            history_str += f"{role}: {msg.content}\n"
+            
+        prompt = f"""Given the following conversation history and a follow-up question, rewrite the follow-up question to be a standalone question (in English) that contains all necessary context from the conversation history, suitable for document retrieval. Do not answer the question, just return the reformulated question text and nothing else.
+
+Conversation History:
+{history_str}
+Follow-up Question: {query}
+
+Standalone Question:"""
+
+        response = client.models.generate_content(
+            model='gemini-2.5-flash',
+            contents=prompt
+        )
+        reformulated = response.text.strip()
+        print(f"[*] (Gemini Memory) Reformulated follow-up query: \"{reformulated}\"")
+        return reformulated
+    except Exception as e:
+        print(f"[!] Warning: Query reformulation failed: {e}. Using original query.")
+        return query
+
+def generate_answer(query, chunks, api_key, history=None):
+    """Call Gemini API with grounded context, chat history, and user query."""
     if not api_key:
-        return generate_mock_answer(query, chunks)
+        history_list = []
+        if history:
+            for msg in history.messages:
+                role = "user" if isinstance(msg, HumanMessage) else "model"
+                history_list.append({"role": role, "content": msg.content})
+        return generate_mock_answer_with_history(query, chunks, history_list)
 
     context_block = "\n\n".join([
         f"--- Source: {c['source']} (Part {c['chunk_index']}/{c['total_chunks']}) ---\n{c['text']}" 
         for c in chunks
     ])
     
+    # Format chat history for prompt
+    history_str = ""
+    if history:
+        for msg in history.messages:
+            role = "User" if isinstance(msg, HumanMessage) else "Model"
+            history_str += f"{role}: {msg.content}\n"
+            
+    history_injection = ""
+    if history_str:
+        history_injection = f"\nRecent Chat History:\n{history_str}\n"
+
     system_prompt = (
         "You are an expert Q&A system that generates accurate answers strictly based on the provided document contexts.\n"
         "If the provided context does not contain enough information to answer the question, clearly state that the "
@@ -171,7 +260,7 @@ def generate_answer(query, chunks, api_key):
 
 Retrieved Grounding Context:
 {context_block}
-
+{history_injection}
 User Query: {query}
 
 Answer:"""
@@ -188,7 +277,12 @@ Answer:"""
     except Exception as e:
         print(f"[!] Error calling Gemini API: {e}", file=sys.stderr)
         print("[*] Falling back to Local Synthesis...")
-        mock_ans, _ = generate_mock_answer(query, chunks)
+        history_list = []
+        if history:
+            for msg in history.messages:
+                role = "user" if isinstance(msg, HumanMessage) else "model"
+                history_list.append({"role": role, "content": msg.content})
+        mock_ans, _ = generate_mock_answer_with_history(query, chunks, history_list)
         return f"**[Gemini API Error - Mock Fallback Used]**\n\n" + mock_ans, full_prompt
 
 def display_results(query, chunks, answer):
@@ -248,6 +342,8 @@ def run_cli():
         print("💡 Type 'exit' or 'quit' to end the session.")
         print("*"*80 + "\n")
         
+        session_history = InMemoryChatMessageHistory() if InMemoryChatMessageHistory else None
+        
         while True:
             try:
                 query = input("❓ Question: ").strip()
@@ -258,12 +354,24 @@ def run_cli():
                     break
                     
                 print(f"[*] Processing query: \"{query}\"...")
-                chunks = search_chunks(query, index, chunk_metadata_store, model, args.top_k)
+                
+                # 1. Query Reformulation step using chat history
+                search_query = reformulate_query_cli(query, session_history, api_key, args.mock)
+                
+                # 2. Retrieval step
+                chunks = search_chunks(search_query, index, chunk_metadata_store, model, args.top_k)
                 if not chunks:
                     print("[!] No matching document chunks found in index.")
                     continue
                     
-                answer, _ = generate_answer(query, chunks, api_key)
+                # 3. Context-aware generation step
+                answer, _ = generate_answer(query, chunks, api_key, session_history)
+                
+                # 4. Save turn to memory
+                if session_history is not None:
+                    session_history.add_message(HumanMessage(content=query))
+                    session_history.add_message(AIMessage(content=answer))
+                    
                 display_results(query, chunks, answer)
             except (KeyboardInterrupt, EOFError):
                 print("\nGoodbye!")
